@@ -9,5 +9,5 @@ def phrase_amount(amount):
             raise ValueError
         else:
             return phrase_amount
-    except ValueError, InvalidOperation:
+    except (ValueError, InvalidOperation):
         raise ValueError

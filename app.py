@@ -34,6 +34,26 @@ with st.form("add_expense", clear_on_submit=True):
         services.add_expense(d, category, amount, note)
         st.success("Added!")
 
+# ---------- Import from CSV ----------
+with st.expander("Import expenses from CSV"):
+    st.caption(
+        "Header: date,category,amount,type,note. Dates are DD-MM-YYYY and type "
+        "is expense or refund. If anything is wrong, nothing is saved."
+    )
+    upload = st.file_uploader("Choose a CSV file", type="csv")
+    if upload is not None and st.button("Import"):
+        result = services.import_csv(upload.getvalue())
+        if result.status == "imported":
+            st.success(f"Imported {result.imported} expenses.")
+        elif result.status == "duplicate":
+            st.info("This file was already imported, so it was skipped.")
+        else:
+            st.error("File rejected. Nothing was saved.")
+            for message in result.errors[:20]:
+                st.write(message)
+            if len(result.errors) > 20:
+                st.write(f"...and {len(result.errors) - 20} more")
+
 # ---------- Load data ----------
 df = services.load_expenses()
 today = date.today()

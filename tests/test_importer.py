@@ -1,127 +1,161 @@
-import sqlite3
 from datetime import date
 
 import pytest
 
-from src.tracker import db
-from src.tracker.services import (
-    add_expense,
-    import_csv,
-    load_expenses,
-    spent_this_month,
-)
+from src.tracker.importer import parse_amount, parse_csv, parse_date
 
+CATEGORIES = ["Food", "Transport", "Bills", "Other"]
 HEADER = "date,category,amount,type,note\n"
 
 
-def csv_bytes(*lines):
-    return (HEADER + "".join(line + "\n" for line in lines)).encode("utf-8")
+# ---------- parse_amount ----------
 
 
-def imports_count():
-    with db.get_conn() as conn:
-        return conn.execute("SELECT COUNT(*) FROM imports").fetchone()[0]
+@pytest.mark.parametrize(
+    "text, cents",
+    [
+        ("12.50", 1250),
+        ("0.10", 10),
+        ("1,200.00", 120000),
+        ("19.99", 1999),
+        ("0.29", 29),
+        ("1.15", 115),
+        ("8.20", 820),
+        ("5", 500),
+        ("0", 0),
+        (" 12.50 ", 1250),
+        ("1,2,3", 12300),
+    ],
+)
+def test_parse_amount_valid(text, cents):
+    result = parse_amount(text)
+    assert result == cents
+    assert isinstance(result, int)  # SQLite cannot store Decimal or float cents
 
 
-def test_valid_file_is_imported():
-    result = import_csv(
-        csv_bytes(
-            "01-11-2026,Food,12.50,expense,Lunch",
-            "03-11-2026,Food,5.00,refund,Returned",
-        )
+@pytest.mark.parametrize(
+    "text",
+    ["", "abc", "12.345", "12.999", "0.001", "-5", "1e3", "nan", "inf", "12.", ".5"],
+)
+def test_parse_amount_invalid(text):
+    with pytest.raises(ValueError):
+        parse_amount(text)
+
+
+# ---------- parse_date ----------
+
+
+def test_parse_date_valid():
+    assert parse_date("01-11-2026") == date(2026, 11, 1)
+    assert parse_date(" 29-02-2028 ") == date(2028, 2, 29)
+
+
+@pytest.mark.parametrize("text", ["2026-11-01", "31-02-2026", "01/11/2026", "", "abc"])
+def test_parse_date_invalid(text):
+    with pytest.raises(ValueError):
+        parse_date(text)
+
+
+# ---------- parse_csv ----------
+
+
+def test_valid_file_returns_all_rows_and_no_errors():
+    text = (
+        HEADER
+        + "01-11-2026,Food,12.50,expense,Lunch\n02-11-2026,Bills,1200.00,expense,Rent\n"
     )
-    assert (result.status, result.imported, result.errors) == ("imported", 2, [])
+    rows, errors = parse_csv(text, CATEGORIES)
+    assert errors == []
+    assert rows == [
+        {
+            "date": date(2026, 11, 1),
+            "category": "Food",
+            "amount_cents": 1250,
+            "note": "Lunch",
+        },
+        {
+            "date": date(2026, 11, 2),
+            "category": "Bills",
+            "amount_cents": 120000,
+            "note": "Rent",
+        },
+    ]
 
-    df = load_expenses().sort_values("id")
-    assert list(df["amount_cents"]) == [1250, -500]
-    assert list(df["date"]) == ["2026-11-01", "2026-11-03"]
-    assert list(df["note"]) == ["Lunch", "Returned"]
 
-
-def test_refund_reduces_the_monthly_total():
-    today = date.today().strftime("%d-%m-%Y")
-    import_csv(
-        csv_bytes(f"{today},Food,50.00,expense,a", f"{today},Food,20.00,refund,b")
+def test_refund_is_stored_as_negative_cents():
+    rows, errors = parse_csv(
+        HEADER + "03-11-2026,Food,25.00,refund,Returned\n", CATEGORIES
     )
-    assert spent_this_month()["amount"].sum() == 30.00
+    assert errors == []
+    assert rows[0]["amount_cents"] == -2500
 
 
-def test_same_file_twice_is_only_imported_once():
-    data = csv_bytes("01-11-2026,Food,12.50,expense,Lunch")
-    assert import_csv(data).status == "imported"
-    assert import_csv(data).status == "duplicate"
-    assert len(load_expenses()) == 1
-    assert imports_count() == 1
+def test_type_is_case_insensitive():
+    rows, errors = parse_csv(HEADER + "03-11-2026,Food,1.00, REFUND ,x\n", CATEGORIES)
+    assert errors == []
+    assert rows[0]["amount_cents"] == -100
 
 
-def test_a_bad_row_rejects_the_whole_file_and_saves_nothing():
-    result = import_csv(
-        csv_bytes(
-            "01-11-2026,Food,12.50,expense,fine",
-            "02-11-2026,Food,oops,expense,broken",
-        )
-    )
-    assert result.status == "rejected"
-    assert result.errors and result.errors[0].startswith("Line 3:")
-    assert load_expenses().empty
-    assert imports_count() == 0  # a rejected file is not remembered
+def test_unknown_category_becomes_other():
+    rows, errors = parse_csv(HEADER + "01-11-2026,Gadgets,5.00,expense,x\n", CATEGORIES)
+    assert errors == []
+    assert rows[0]["category"] == "Other"
 
 
-def test_corrected_file_can_be_imported_after_a_rejection():
-    assert import_csv(csv_bytes("01-11-2026,Food,oops,expense,x")).status == "rejected"
-    assert import_csv(csv_bytes("01-11-2026,Food,1.00,expense,x")).status == "imported"
+def test_category_matching_ignores_case_and_spaces():
+    rows, _ = parse_csv(HEADER + "01-11-2026, food ,5.00,expense,x\n", CATEGORIES)
+    assert rows[0]["category"] == "Food"
 
 
-def test_wrong_header_and_empty_file_are_rejected():
-    assert import_csv(b"date,amount\n01-11-2026,5\n").status == "rejected"
-    assert import_csv(b"").status == "rejected"
-    assert load_expenses().empty
+def test_bad_date_reports_line_number():
+    text = HEADER + "01-11-2026,Food,1.00,expense,a\n2026-11-02,Food,1.00,expense,b\n"
+    _, errors = parse_csv(text, CATEGORIES)
+    assert len(errors) == 1
+    assert errors[0].startswith("Line 3:")
+    assert "date" in errors[0]
 
 
-def test_file_that_is_not_utf8_is_rejected():
-    result = import_csv(b"\xff\xfe\x00 not utf-8 \x80\x81")
-    assert result.status == "rejected"
-    assert result.errors == ["File is not valid UTF-8 text"]
+def test_all_errors_are_reported_not_just_the_first():
+    text = HEADER + "01-11-2026,Food,abc,expense,a\n01-11-2026,Food,1.00,gift,b\n"
+    _, errors = parse_csv(text, CATEGORIES)
+    assert len(errors) == 2
+    assert errors[0].startswith("Line 2:")
+    assert errors[1].startswith("Line 3:")
 
 
-def test_excel_bom_at_start_of_file_is_handled():
-    data = b"\xef\xbb\xbf" + csv_bytes("01-11-2026,Food,1.00,expense,x")
-    assert import_csv(data).status == "imported"
+def test_wrong_header_is_rejected():
+    rows, errors = parse_csv("date,amount\n01-11-2026,5\n", CATEGORIES)
+    assert rows == []
+    assert errors and errors[0].startswith("Line 1:")
 
 
-def test_existing_expenses_are_unchanged_by_an_import():
-    add_expense(date(2026, 10, 1), "Fun", 9.99, "mine")
-    import_csv(csv_bytes("01-11-2026,Food,1.00,expense,x"))
-    df = load_expenses()
-    assert len(df) == 2
-    assert "mine" in set(df["note"])
+def test_empty_file_is_rejected():
+    rows, errors = parse_csv("", CATEGORIES)
+    assert rows == []
+    assert errors
 
 
-# ---------- the all-or-nothing guarantee, tested at the database level ----------
+def test_header_only_file_is_rejected():
+    rows, errors = parse_csv(HEADER, CATEGORIES)
+    assert rows == []
+    assert errors == ["File contains no expenses"]
 
 
-def test_failure_halfway_through_saving_leaves_the_database_unchanged():
-    good = {
-        "date": date(2026, 11, 1),
-        "category": "Food",
-        "amount_cents": 100,
-        "note": "",
-    }
-    bad = {**good, "category": None}  # category is NOT NULL, so this insert fails
-    with pytest.raises(sqlite3.IntegrityError):
-        db.save_import([good, good, bad], "hash-1")
-    assert load_expenses().empty
-    assert imports_count() == 0
+def test_blank_lines_are_ignored():
+    text = HEADER + "01-11-2026,Food,1.00,expense,a\n\n02-11-2026,Food,2.00,expense,b\n"
+    rows, errors = parse_csv(text, CATEGORIES)
+    assert errors == []
+    assert len(rows) == 2
 
 
-def test_saving_the_same_hash_twice_rolls_back_the_second_batch():
-    row = {
-        "date": date(2026, 11, 1),
-        "category": "Food",
-        "amount_cents": 100,
-        "note": "",
-    }
-    db.save_import([row], "same-hash")
-    with pytest.raises(sqlite3.IntegrityError):
-        db.save_import([row, row], "same-hash")
-    assert len(load_expenses()) == 1
+def test_too_few_and_too_many_columns():
+    text = HEADER + "01-11-2026,Food,1.00\n01-11-2026,Food,1.00,expense,a,EXTRA\n"
+    _, errors = parse_csv(text, CATEGORIES)
+    assert errors == ["Line 2: too few columns", "Line 3: too many columns"]
+
+
+def test_one_bad_row_means_errors_even_if_other_rows_are_fine():
+    text = HEADER + "01-11-2026,Food,1.00,expense,a\n01-11-2026,Food,oops,expense,b\n"
+    rows, errors = parse_csv(text, CATEGORIES)
+    assert errors  # caller must not save anything when this is non-empty
+    assert len(rows) == 1

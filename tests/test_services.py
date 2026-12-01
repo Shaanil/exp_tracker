@@ -1,8 +1,5 @@
 from datetime import date, timedelta
 
-import pytest
-
-import src.tracker.db
 from src.tracker.services import (
     add_expense,
     delete_expense,
@@ -13,14 +10,6 @@ from src.tracker.services import (
 )
 
 d = date.today()
-
-
-# Add DB isolation
-@pytest.fixture(autouse=True)
-def auto_isolate_db(monkeypatch, tmp_path):
-    _testDB = tmp_path / "test_expenses.db"
-    monkeypatch.setattr(src.tracker.db, "DB", str(_testDB))
-    src.tracker.db.init_db()
 
 
 # Test: Adding to DB

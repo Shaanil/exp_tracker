@@ -8,20 +8,23 @@ REQUIRED_COLUMNS = ["date", "category", "amount", "type", "note"]
 VALID_TYPES = {"expense", "refund"}
 AMOUNT_PATTERN = re.compile(r"[0-9]+(\.[0-9]{1,2})?")
 
-def phrase_amount(amount):
-    cleaned = amount.replace(",", "").strip()
+
+def parse_amount(text):
+    """Convert text such as '1,200.50' to integer cents (120050)."""
+    cleaned = text.replace(",", "").strip()
     if not AMOUNT_PATTERN.fullmatch(cleaned):
-            raise ValueError(f"invalid amount {amount!r}")
+        raise ValueError(f"invalid amount {text!r}")
     return int(Decimal(cleaned) * 100)  # exact: at most 2 decimals
 
-#DD-MM-YYYY
-def phrase_date (date):
-    try:
-        return datetime.strptime(date.strip(), "%d-%m-%Y").date()
-    except ValueError:
-        raise ValueError(f"invalid date {date!r} (use DD-MM-YYYY)") from None
 
-## Adjustment needs to be done
+def parse_date(text):
+    """Convert 'DD-MM-YYYY' to a date. Raises ValueError for anything else."""
+    try:
+        return datetime.strptime(text.strip(), "%d-%m-%Y").date()
+    except ValueError:
+        raise ValueError(f"invalid date {text!r} (use DD-MM-YYYY)") from None
+
+
 def parse_csv(text, known_categories):
     reader = csv.DictReader(io.StringIO(text))
     if reader.fieldnames != REQUIRED_COLUMNS:

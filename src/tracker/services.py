@@ -1,8 +1,11 @@
+import hashlib
+import sqlite3
 from datetime import date
 
 import pandas as pd
 
-from src.tracker import db
+from src.tracker import db, importer
+from src.tracker.models import ImportResult
 
 CATEGORIES = ["Food", "Transport", "Bills", "Shopping", "Fun", "Other"]
 
@@ -56,3 +59,24 @@ def spent_this_month():
         (df["date"].dt.month == today.month) & (df["date"].dt.year == today.year)
     ]
     return this_month
+
+
+def import_csv(file_bytes):
+    file_hash = hashlib.sha256(file_bytes).hexdigest()
+    if db.import_exists(file_hash):
+        return ImportResult("duplicate")
+
+    try:
+        text = file_bytes.decode("utf-8-sig")  # utf-8-sig BOM Direction
+    except UnicodeDecodeError:
+        return ImportResult("rejected", errors=["File is not valid UTF-8 text"])
+
+    rows, errors = importer.parse_csv(text, CATEGORIES)
+    if errors:
+        return ImportResult("rejected", errors=errors)
+
+    try:
+        db.save_import(rows, file_hash)
+    except sqlite3.IntegrityError:  # same file saved at the same moment elsewhere
+        return ImportResult("duplicate")
+    return ImportResult("imported", imported=len(rows))

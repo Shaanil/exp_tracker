@@ -1,0 +1,6 @@
+date,category,amount,type,note
+01-12-2026,Food,12.50,expense,Lunch
+02-12-2026,Transport,3.20,expense,Bus
+03-12-2026,Bills,1200.00,expense,Rent
+04-12-2026,Shopping,25.00,refund,Returned shirt
+05-12-2026,Gadgets,59.99,expense,Unknown category becomes Other
